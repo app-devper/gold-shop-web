@@ -1,4 +1,5 @@
 import { umApi } from '@/lib/api'
+import { statusOf } from '@/lib/api-error'
 import { employeeApi } from '@/lib/gold-api'
 import { useAuthStore } from '@/store/auth'
 
@@ -24,18 +25,24 @@ export async function startGoldSession(token: string): Promise<void> {
   const { setAuth, setUserInfo } = useAuthStore.getState()
   setAuth(token, sysRes.data.host, userRes.data.role, sysRes.data.clientId)
 
-  // Fetch employee /me to get branch name + id
-  let branchName = ''
-  let branchId = ''
+  try {
+    const { branchName, branchId } = await branchOfUser()
+    setUserInfo(userRes.data.username, branchName, branchId)
+  } catch (e) {
+    useAuthStore.getState().logout()
+    throw e
+  }
+}
+
+/** The branch the user works at; empty for a user who is not an employee (e.g. SUPER). */
+async function branchOfUser(): Promise<{ branchName: string; branchId: string }> {
   try {
     const emp = await employeeApi.me()
-    branchName = emp.branchName || ''
-    // API returns snake_case, type declares camelCase — read raw field directly.
-    branchId = (emp as unknown as { branch_id?: string }).branch_id || ''
-  } catch {
-    // Not an employee (e.g. SUPER admin) — branch fields stay empty
+    return { branchName: emp.branchName || '', branchId: emp.branchId || '' }
+  } catch (e) {
+    if (statusOf(e) === 404) return { branchName: '', branchId: '' }
+    throw e
   }
-  setUserInfo(userRes.data.username, branchName, branchId)
 }
 
 /**
@@ -45,10 +52,5 @@ export async function startGoldSession(token: string): Promise<void> {
 export async function continueFromUm(ticket: string): Promise<void> {
   useAuthStore.getState().logout()
   const res = await umApi.post('/auth/exchange', { ticket })
-  try {
-    await startGoldSession(res.data.accessToken)
-  } catch (e) {
-    useAuthStore.getState().logout()
-    throw e
-  }
+  await startGoldSession(res.data.accessToken)
 }

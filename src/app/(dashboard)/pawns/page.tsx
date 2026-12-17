@@ -8,10 +8,10 @@ import type { LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import Link from 'next/link'
 
-import { pawnApi } from '@/lib/gold-api'
+import { pawnApi, reportApi } from '@/lib/gold-api'
 import { apiToastError } from '@/lib/api-toast'
 import { Pagination } from '@/components/pagination'
-import type { Pawn } from '@/types/gold'
+import type { DashboardData, Pawn } from '@/types/gold'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -46,54 +46,18 @@ function StatCard({ title, value, icon: Icon, color }: { title: string; value: s
 
 const PAGE_SIZE = 20
 
-export default function PawnsPage() {
-  const [page, setPage] = useState(0)
-  const { data: pawns, isLoading, mutate } = useSWR<Pawn[]>(
-    ['pawns', page],
-    () => pawnApi.list({ limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
-  )
-  const [detail, setDetail] = useState<Pawn | null>(null)
-  const [actionDialog, setActionDialog] = useState<{ type: 'interest' | 'redeem' | 'extend'; pawn: Pawn } | null>(null)
-  const [amount, setAmount] = useState('')
-  const [discount, setDiscount] = useState('0')
-  const [months, setMonths] = useState('1')
-  const [saving, setSaving] = useState(false)
+type PawnAction = 'interest' | 'redeem' | 'extend'
 
+interface PawnTableProps {
+  items: Pawn[]
+  onDetail: (pawn: Pawn) => void
+  onAction: (type: PawnAction, pawn: Pawn) => void
+  onForfeit: (id: string) => void
+}
+
+function PawnTable({ items, onDetail, onAction, onForfeit }: PawnTableProps) {
   const now = new Date()
-  const active = pawns?.filter(p => p.status === 'active' || p.status === 'extended') ?? []
-  const dueSoon = active.filter(p => {
-    const diff = (new Date(p.due_date).getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
-    return diff <= 7 && diff >= 0
-  })
-  const totalPrincipal = active.reduce((s, p) => s + p.principal, 0)
-
-  const handleAction = async () => {
-    if (!actionDialog) return
-    try {
-      setSaving(true)
-      const { type, pawn } = actionDialog
-      if (type === 'interest') {
-        await pawnApi.payInterest(pawn.id, { amount: parseFloat(amount) })
-        toast.success('บันทึกการจ่ายดอกเบี้ยแล้ว')
-      } else if (type === 'redeem') {
-        await pawnApi.redeem(pawn.id, { interest: parseFloat(amount), discount: parseFloat(discount) || 0 })
-        toast.success('ไถ่ถอนสำเร็จ')
-      } else if (type === 'extend') {
-        await pawnApi.extend(pawn.id, { additional_months: parseInt(months) })
-        toast.success('ต่อสัญญาสำเร็จ')
-      }
-      mutate(); setActionDialog(null); setAmount(''); setDiscount('0'); setMonths('1')
-    } catch (e) { apiToastError(e) }
-    finally { setSaving(false) }
-  }
-
-  const handleForfeit = async (id: string) => {
-    if (!confirm('ยืนยันหลุดจำนำ?')) return
-    try { await pawnApi.forfeit(id); toast.success('บันทึกหลุดจำนำแล้ว'); mutate() }
-    catch (e) { apiToastError(e) }
-  }
-
-  const PawnTable = ({ items }: { items: Pawn[] }) => (
+  return (
     <div className="rounded-md border">
       <Table>
         <TableHeader>
@@ -129,12 +93,12 @@ export default function PawnsPage() {
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild><Button variant="ghost" className="h-8 w-8 p-0"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem onClick={() => setDetail(p)}><Eye className="mr-2 h-4 w-4" />ดูรายละเอียด</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onDetail(p)}><Eye className="mr-2 h-4 w-4" />ดูรายละเอียด</DropdownMenuItem>
                       {(p.status === 'active' || p.status === 'extended') && (<>
-                        <DropdownMenuItem onClick={() => { setActionDialog({ type: 'interest', pawn: p }); setAmount('') }}>จ่ายดอกเบี้ย</DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => { setActionDialog({ type: 'redeem', pawn: p }); setAmount('') }}>ไถ่ถอน</DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => { setActionDialog({ type: 'extend', pawn: p }); setMonths('1') }}>ต่อสัญญา</DropdownMenuItem>
-                        <DropdownMenuItem className="text-red-600" onClick={() => handleForfeit(p.id)}>หลุดจำนำ</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => onAction('interest', p)}>จ่ายดอกเบี้ย</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => onAction('redeem', p)}>ไถ่ถอน</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => onAction('extend', p)}>ต่อสัญญา</DropdownMenuItem>
+                        <DropdownMenuItem className="text-red-600" onClick={() => onForfeit(p.id)}>หลุดจำนำ</DropdownMenuItem>
                       </>)}
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -146,6 +110,65 @@ export default function PawnsPage() {
       </Table>
     </div>
   )
+}
+
+export default function PawnsPage() {
+  const [page, setPage] = useState(0)
+  const { data: pawns, isLoading, mutate } = useSWR<Pawn[]>(
+    ['pawns', page],
+    () => pawnApi.list({ limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
+  )
+  // The list is one page; these counts are for the whole branch.
+  const { data: summary, mutate: mutateSummary } = useSWR<DashboardData>('dashboard', reportApi.dashboard)
+  const [detail, setDetail] = useState<Pawn | null>(null)
+  const [actionDialog, setActionDialog] = useState<{ type: PawnAction; pawn: Pawn } | null>(null)
+  const [amount, setAmount] = useState('')
+  const [discount, setDiscount] = useState('0')
+  const [months, setMonths] = useState('1')
+  const [saving, setSaving] = useState(false)
+
+  const now = new Date()
+  const active = pawns?.filter(p => p.status === 'active' || p.status === 'extended') ?? []
+  const totalPrincipal = active.reduce((s, p) => s + p.principal, 0)
+
+  const openAction = (type: PawnAction, pawn: Pawn) => {
+    setAmount(''); setDiscount('0'); setMonths('1')
+    setActionDialog({ type, pawn })
+  }
+
+  const handleAction = async () => {
+    if (!actionDialog) return
+    const paid = parseFloat(amount)
+    if (actionDialog.type === 'extend') {
+      if (!(Number.isInteger(Number(months)) && Number(months) > 0)) { toast.error('กรอกจำนวนเดือนเป็นจำนวนเต็มตั้งแต่ 1'); return }
+    } else if (!(paid > 0)) {
+      toast.error('กรอกดอกเบี้ยให้มากกว่า 0'); return
+    }
+    try {
+      setSaving(true)
+      const { type, pawn } = actionDialog
+      if (type === 'interest') {
+        await pawnApi.payInterest(pawn.id, { amount: paid })
+        toast.success('บันทึกการจ่ายดอกเบี้ยแล้ว')
+      } else if (type === 'redeem') {
+        await pawnApi.redeem(pawn.id, { interest: paid, discount: parseFloat(discount) || 0 })
+        toast.success('ไถ่ถอนสำเร็จ')
+      } else if (type === 'extend') {
+        await pawnApi.extend(pawn.id, { additional_months: Number(months) })
+        toast.success('ต่อสัญญาสำเร็จ')
+      }
+      mutate(); mutateSummary(); setActionDialog(null)
+    } catch (e) { apiToastError(e) }
+    finally { setSaving(false) }
+  }
+
+  const handleForfeit = async (id: string) => {
+    if (!confirm('ยืนยันหลุดจำนำ?')) return
+    try { await pawnApi.forfeit(id); toast.success('บันทึกหลุดจำนำแล้ว'); mutate(); mutateSummary() }
+    catch (e) { apiToastError(e) }
+  }
+
+  const tableActions = { onDetail: setDetail, onAction: openAction, onForfeit: handleForfeit }
 
   return (
     <div className="space-y-6">
@@ -158,9 +181,9 @@ export default function PawnsPage() {
 
       {/* Stats */}
       <div className="grid gap-4 sm:grid-cols-3">
-        <StatCard title="จำนำทั้งหมด" value={String(active.length)} icon={Landmark} color="bg-gold-500" />
-        <StatCard title="ใกล้ครบกำหนด (7 วัน)" value={String(dueSoon.length)} icon={AlertTriangle} color="bg-orange-500" />
-        <StatCard title="ยอดเงินต้นคงค้าง" value={`฿${fmt(totalPrincipal)}`} icon={Banknote} color="bg-blue-500" />
+        <StatCard title="จำนำที่ยังเปิดอยู่" value={String(summary?.active_pawns ?? '—')} icon={Landmark} color="bg-gold-500" />
+        <StatCard title="ใกล้ครบกำหนด (7 วัน)" value={String(summary?.due_soon_pawns ?? '—')} icon={AlertTriangle} color="bg-orange-500" />
+        <StatCard title="ยอดเงินต้นคงค้าง (เฉพาะหน้านี้)" value={`฿${fmt(totalPrincipal)}`} icon={Banknote} color="bg-blue-500" />
       </div>
 
       {/* Tabs */}
@@ -175,10 +198,10 @@ export default function PawnsPage() {
               <TabsTrigger value="redeemed">ไถ่ถอนแล้ว ({pawns?.filter(p => p.status === 'redeemed').length ?? 0})</TabsTrigger>
               <TabsTrigger value="forfeited">หลุดจำนำ ({pawns?.filter(p => p.status === 'forfeited').length ?? 0})</TabsTrigger>
             </TabsList>
-            <TabsContent value="all" className="mt-4"><PawnTable items={pawns ?? []} /></TabsContent>
-            <TabsContent value="active" className="mt-4"><PawnTable items={active} /></TabsContent>
-            <TabsContent value="redeemed" className="mt-4"><PawnTable items={pawns?.filter(p => p.status === 'redeemed') ?? []} /></TabsContent>
-            <TabsContent value="forfeited" className="mt-4"><PawnTable items={pawns?.filter(p => p.status === 'forfeited') ?? []} /></TabsContent>
+            <TabsContent value="all" className="mt-4"><PawnTable {...tableActions} items={pawns ?? []} /></TabsContent>
+            <TabsContent value="active" className="mt-4"><PawnTable {...tableActions} items={active} /></TabsContent>
+            <TabsContent value="redeemed" className="mt-4"><PawnTable {...tableActions} items={pawns?.filter(p => p.status === 'redeemed') ?? []} /></TabsContent>
+            <TabsContent value="forfeited" className="mt-4"><PawnTable {...tableActions} items={pawns?.filter(p => p.status === 'forfeited') ?? []} /></TabsContent>
           </Tabs>
           <Pagination
             page={page}
@@ -229,9 +252,9 @@ export default function PawnsPage() {
               )}
               {(detail.status === 'active' || detail.status === 'extended') && (
                 <div className="flex gap-2 pt-2 border-t">
-                  <Button size="sm" variant="outline" onClick={() => { setDetail(null); setActionDialog({ type: 'interest', pawn: detail }); setAmount('') }}>จ่ายดอกเบี้ย</Button>
-                  <Button size="sm" variant="outline" onClick={() => { setDetail(null); setActionDialog({ type: 'redeem', pawn: detail }); setAmount('') }}>ไถ่ถอน</Button>
-                  <Button size="sm" variant="outline" onClick={() => { setDetail(null); setActionDialog({ type: 'extend', pawn: detail }); setMonths('1') }}>ต่อสัญญา</Button>
+                  <Button size="sm" variant="outline" onClick={() => { setDetail(null); openAction('interest', detail) }}>จ่ายดอกเบี้ย</Button>
+                  <Button size="sm" variant="outline" onClick={() => { setDetail(null); openAction('redeem', detail) }}>ไถ่ถอน</Button>
+                  <Button size="sm" variant="outline" onClick={() => { setDetail(null); openAction('extend', detail) }}>ต่อสัญญา</Button>
                   <Button size="sm" variant="destructive" onClick={() => { setDetail(null); handleForfeit(detail.id) }}>หลุดจำนำ</Button>
                 </div>
               )}

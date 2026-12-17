@@ -20,7 +20,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { apiErrorMessage } from '@/lib/utils'
+import { signInFailure } from '@/lib/api-error'
 
 const formSchema = z.object({
   username: z.string().min(1, 'Username is required'),
@@ -30,6 +30,7 @@ const formSchema = z.object({
 export default function LoginPage() {
   const router = useRouter()
   const [isLoading, setIsLoading] = useState(false)
+  const [failure, setFailure] = useState('')
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -42,6 +43,7 @@ export default function LoginPage() {
   async function onSubmit(values: z.infer<typeof formSchema>) {
     try {
       setIsLoading(true)
+      setFailure('')
       // 1. Login
       const loginRes = await umApi.post('/auth/login', {
         username: values.username,
@@ -55,7 +57,7 @@ export default function LoginPage() {
       toast.success('Login successful')
       router.push('/dashboard')
     } catch (error) {
-      toast.error(apiErrorMessage(error, 'Login failed'))
+      setFailure(signInFailure(error))
     } finally {
       setIsLoading(false)
     }
@@ -78,7 +80,7 @@ export default function LoginPage() {
                   <FormItem>
                     <FormLabel>Username</FormLabel>
                     <FormControl>
-                      <Input placeholder="admin" {...field} />
+                      <Input placeholder="admin" autoComplete="username" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -91,12 +93,13 @@ export default function LoginPage() {
                   <FormItem>
                     <FormLabel>Password</FormLabel>
                     <FormControl>
-                      <Input type="password" placeholder="••••••••" {...field} />
+                      <Input type="password" placeholder="••••••••" autoComplete="current-password" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
                 )}
               />
+              {failure && <p role="alert" className="text-sm text-destructive">{failure}</p>}
               <Button type="submit" className="w-full" disabled={isLoading}>
                 {isLoading ? 'Signing in...' : 'Sign in'}
               </Button>

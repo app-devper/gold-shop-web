@@ -7,22 +7,40 @@ import { Search, ShoppingCart, Trash2, Edit2, Tag, UserPlus, X, Receipt, XCircle
 import { toast } from 'sonner'
 
 import { saleApi, productApi, goldPriceApi } from '@/lib/gold-api'
-import { useDebounced } from '@/lib/use-debounced'
+import { gramsPerBaht, pricePerGram } from '@/lib/gold-weight'
 import { useCustomerSearch } from '@/lib/use-customer-search'
 import { apiToastError } from '@/lib/api-toast'
-import type { Sale, Customer, Product, ProductItem, OldGoldItem, OldGoldCondition, OldItemDestination, Payment, GoldPrice, ProductKind } from '@/types/gold'
+import type { Sale, Customer, Product, ProductItem, OldGoldItem, OldGoldCondition, OldItemDestination, GoldPrice, ProductKind } from '@/types/gold'
 import { OLD_ITEM_DESTINATION_LABELS } from '@/types/gold'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { makeCartItem, updateCartItem, calcGoldPrice, calcBuybackPrice, bahtPerGramFor, BAHT_GRAM_BAR, BAHT_GRAM_ORNAMENT, saleTypeLabels, statusColor, statusLabel, typeLabel, fmt, fmtDec } from './pos-types'
+import { makeCartItem, updateCartItem, calcGoldPrice, calcBuybackPrice, saleTypeLabels, statusColor, statusLabel, typeLabel, fmt, fmtDec, fmtMoney } from './pos-types'
 import type { CartItem } from './pos-types'
+import { buildSalePayload, saleProblem, saleTotals, type SaleDraft } from './sale-totals'
+import { findByBarcode, searchStock, withoutPieces } from './stock'
 import {
   CustomerSearchDialog, EditPriceDialog, ItemDiscountDialog,
   GlobalDiscountDialog, PointsDialog, OldGoldDialog,
   PaymentDialog, ReceiptDialog, SaleDetailDialog,
   ProductItemPickerDialog,
 } from './pos-dialogs'
+
+// A scanner types a whole code within this many ms per key, then Enter.
+const SCAN_KEY_GAP_MS = 50
+const MIN_BARCODE_LENGTH = 4
+
+const isTyping = (el: EventTarget | null) =>
+  el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+const isDialogOpen = () => document.querySelector('[role="dialog"][data-state="open"]') !== null
+
+/** A discount as typed, or null (with a message shown) when it makes no sense. */
+function readDiscount(input: string, type: 'amount' | 'percent'): number | null {
+  const value = input.trim() === '' ? 0 : Number(input)
+  if (Number.isFinite(value) && value >= 0 && (type === 'amount' || value <= 100)) return value
+  toast.error(type === 'percent' ? 'ส่วนลดต้องอยู่ระหว่าง 0 ถึง 100%' : 'ส่วนลดไม่ถูกต้อง')
+  return null
+}
 
 export default function SalesPage() {
   // ── Cart state ──
@@ -66,43 +84,47 @@ export default function SalesPage() {
   const [detailSale, setDetailSale] = useState<Sale | null>(null)
 
   // ── Data ──
-  const debouncedSearchQ = useDebounced(searchQ, 250)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const { data: currentGoldPrice } = useSWR<GoldPrice>('gold-price-current', () => goldPriceApi.current())
-  const { data: allProducts } = useSWR<Product[]>('products-all', () => productApi.list({}))
-  const { data: searchProducts } = useSWR<Product[]>(
-    debouncedSearchQ ? ['products-search', debouncedSearchQ] : null,
-    () => productApi.list({ search: debouncedSearchQ })
-  )
+  const { data: allProducts, error: productsError, isLoading: productsLoading, mutate: mutateProducts } =
+    useSWR<Product[]>('products-all', () => productApi.listAll())
   const { customers } = useCustomerSearch(customerSearchQ)
   const { data: salesHistory, isLoading: histLoading, mutate: mutateSales } = useSWR<Sale[]>('sales', () => saleApi.list())
 
-  const displayProducts = useMemo(
-    () => searchQ ? (searchProducts ?? []) : (allProducts ?? []),
-    [allProducts, searchProducts, searchQ],
+  // What can still be added: everything in stock less the pieces in the cart.
+  const available = useMemo(
+    () => withoutPieces(allProducts ?? [], cart.map(i => i.productItem?.id)),
+    [allProducts, cart],
   )
-  // Bar uses 15.244 g/baht; ornament uses 15.16 g/baht.
-  const goldBarBuyPerGram = currentGoldPrice ? currentGoldPrice.gold_bar_buy / BAHT_GRAM_BAR : 0
-  const goldOrnamentBuyPerGram = currentGoldPrice ? currentGoldPrice.gold_ornament_buy / BAHT_GRAM_ORNAMENT : 0
-  const goldBuyPricePerGram = ogKind === 'bar' ? goldBarBuyPerGram : goldOrnamentBuyPerGram
+  const displayProducts = useMemo(() => searchStock(available, searchQ), [available, searchQ])
+  const goldBuyPricePerGram = pricePerGram(
+    (ogKind === 'bar' ? currentGoldPrice?.gold_bar_buy : currentGoldPrice?.gold_ornament_buy) ?? 0, ogKind)
   const sellPricePerBahtFor = useCallback((product: Product) =>
     product.kind === 'bar'
       ? currentGoldPrice?.gold_bar_sell ?? 0
       : currentGoldPrice?.gold_ornament_sell ?? 0, [currentGoldPrice])
 
   // ── Calculations ──
-  const subtotal = cart.reduce((s, i) => s + i.total, 0)
-  const globalDiscountAmount = globalDiscountType === 'percent' ? subtotal * (globalDiscount / 100) : globalDiscount
-  const oldGoldValue = oldGoldItems.reduce((s, i) => s + i.total, 0)
-  const netTotal = Math.max(0, subtotal - globalDiscountAmount - oldGoldValue - pointsUsed)
+  const draft: SaleDraft = {
+    saleType, cart, oldGoldItems, discount: globalDiscount, discountType: globalDiscountType, pointsUsed,
+  }
+  const totals = saleTotals(draft)
+  const problem = saleProblem(draft)
   const customerPoints = selectedCustomer?.membership?.points ?? 0
 
   // ── Item picker (piece-based products) ──
   const [pickerProduct, setPickerProduct] = useState<Product | null>(null)
 
   // ── Helpers ──
-  const pushCartLine = useCallback((product: Product, item?: ProductItem) => {
-    setCart(prev => [...prev, makeCartItem(product, sellPricePerBahtFor(product), item)])
+  const pushCartLine = useCallback((product: Product, item: ProductItem) => {
+    const pricePerBaht = sellPricePerBahtFor(product)
+    if (!pricePerBaht) {
+      toast.error('ยังไม่มีราคาทองวันนี้ กรุณาตั้งราคาก่อนขาย')
+      return
+    }
+    setCart(prev => prev.some(line => line.productItem?.id === item.id)
+      ? prev
+      : [...prev, makeCartItem(product, pricePerBaht, item)])
   }, [sellPricePerBahtFor])
 
   /**
@@ -122,32 +144,40 @@ export default function SalesPage() {
     }
     setPickerProduct(p)
   }, [pushCartLine])
+
+  /** Add the one piece that carries this barcode; stock received since the page loaded is fetched first. */
+  const addByBarcode = useCallback(async (code: string) => {
+    const known = findByBarcode(available, code)
+    if (known) { pushCartLine(known.product, known.item); return }
+    if (findByBarcode(allProducts ?? [], code)) { toast.error(`${code}: อยู่ในตะกร้าแล้ว`); return }
+    try {
+      const fresh = await productApi.listAll()
+      mutateProducts(fresh, { revalidate: false })
+      const found = findByBarcode(fresh, code)
+      if (found) pushCartLine(found.product, found.item)
+      else toast.error(`ไม่พบสินค้า: ${code}`)
+    } catch (e) { apiToastError(e) }
+  }, [available, allProducts, mutateProducts, pushCartLine])
+
+  const openPayment = useCallback(() => {
+    if (problem) { toast.error(problem); return }
+    setPayAmount(String(totals.net))
+    setPaymentOpen(true)
+  }, [problem, totals.net])
   const removeFromCart = (idx: number) => setCart(prev => prev.filter((_, i) => i !== idx))
   const clearCart = () => {
     setCart([]); setSelectedCustomer(null); setOldGoldItems([])
     setOldItemDestination('melt')
-    setGlobalDiscount(0); setPointsUsed(0); setSaleType('sell')
+    setGlobalDiscount(0); setGlobalDiscountType('amount'); setPointsUsed(0); setSaleType('sell')
   }
 
   const completeSale = async () => {
-    const payments: Payment[] = [{ method: payMethod, amount: parseFloat(payAmount) || netTotal }]
-    const payload = {
-      customer_id: selectedCustomer?.id, sale_type: saleType,
-      items: cart.map(i => ({
-        product_id: i.product.id,
-        // For piece-based products the API requires the specific item id.
-        product_item_id: i.productItem?.id,
-        price: i.goldValue,
-        product_name: i.product.name, gold_type: i.product.gold_type,
-        weight: i.weight, price_level: 'custom', price_per_gram: i.pricePerGram, unit_price: i.unitPrice,
-        labor_cost: i.laborCost, discount: i.discount, discount_type: i.discountType,
-        cost: i.productItem?.cost ?? 0, total: i.total,
-      })),
-      old_gold_items: oldGoldItems,
-      old_item_destination: saleType === 'sell' ? undefined : oldItemDestination,
-      subtotal, discount: globalDiscountAmount, discount_type: globalDiscountType,
-      old_gold_value: oldGoldValue, net_total: netTotal, payments, points_used: pointsUsed,
-    }
+    const received = parseFloat(payAmount) || 0
+    if (problem) { toast.error(problem); return }
+    if (payMethod === 'cash' && received < totals.net) { toast.error('รับเงินมาไม่ครบยอด'); return }
+    const payload = buildSalePayload(draft, {
+      customerId: selectedCustomer?.id, destination: oldItemDestination, method: payMethod, received,
+    })
     try {
       setSaving(true)
       const sale = await saleApi.create(payload)
@@ -155,23 +185,23 @@ export default function SalesPage() {
       toast.success('บันทึกการขายสำเร็จ')
     } catch (e) {
       apiToastError(e)
-    } finally { setSaving(false); setPaymentOpen(false) }
+    } finally {
+      setSaving(false); setPaymentOpen(false)
+      mutateProducts()  // sold here, or refused because it was sold elsewhere
+    }
   }
 
   const handleCancelSale = async (id: string) => {
     if (!confirm('ยืนยันยกเลิกรายการนี้?')) return
-    try { await saleApi.cancel(id); toast.success('ยกเลิกรายการแล้ว'); mutateSales() }
+    try { await saleApi.cancel(id); toast.success('ยกเลิกรายการแล้ว'); mutateSales(); mutateProducts() }
     catch (e) { apiToastError(e) }
   }
 
   // ── Keyboard shortcuts + barcode scanner ──
-  // Pure-digit input ≥6 chars typed within ~50ms-per-key = barcode → exact match auto-add.
+  // A burst of keys ending in Enter, typed outside any input, is a scan.
   const lastKeyTime = useRef(0)
   const barcodeBuf = useRef('')
   useEffect(() => {
-    const isTyping = (el: EventTarget | null) =>
-      el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
-
     const handler = (e: KeyboardEvent) => {
       // Cmd/Ctrl+F → focus search
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
@@ -183,43 +213,31 @@ export default function SalesPage() {
       // F4 → open payment if cart not empty
       if (e.key === 'F4') {
         e.preventDefault()
-        if (!saving && (cart.length > 0 || saleType === 'buy_old')) {
-          setPayAmount(String(netTotal))
-          setPaymentOpen(true)
-        }
+        if (!saving && !isDialogOpen()) openPayment()
         return
       }
 
-      // Barcode: capture digit bursts globally (only when not in another input)
       const now = Date.now()
-      const fast = now - lastKeyTime.current < 50
-      if (!isTyping(e.target) && /^[0-9]$/.test(e.key)) {
-        if (!fast && barcodeBuf.current.length > 0) barcodeBuf.current = ''
-        barcodeBuf.current += e.key
+      const fast = now - lastKeyTime.current < SCAN_KEY_GAP_MS
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && !isTyping(e.target)) {
+        barcodeBuf.current = (fast ? barcodeBuf.current : '') + e.key
         lastKeyTime.current = now
         return
       }
       if (e.key === 'Enter') {
-        const buf = barcodeBuf.current
+        const code = barcodeBuf.current
         barcodeBuf.current = ''
-        if (buf.length >= 6 && !isTyping(e.target)) {
-          // Hardware-scanner-like burst: search and auto-add the first exact-barcode match
-          void (async () => {
-            try {
-              const list = await productApi.list({ search: buf })
-              // The catalog has no master barcode in v2; instead match against an
-              // available item's barcode on any returned product.
-              const exact = list.find(p => (p.items ?? []).some(it => it.barcode === buf)) ?? list[0]
-              if (exact) addToCart(exact)
-              else toast.error(`ไม่พบสินค้า: ${buf}`)
-            } catch (err) { apiToastError(err) }
-          })()
+        if (fast && code.length >= MIN_BARCODE_LENGTH && !isTyping(e.target)) {
+          // Enter must not also press the button that has the focus.
+          e.preventDefault()
+          if (!isDialogOpen()) void addByBarcode(code)
           return
         }
-        // Search input focused + Enter → add first matching product
-        if (e.target === searchInputRef.current && displayProducts[0]) {
+        // Enter in the search box: the scanned piece, else the first match.
+        if (e.target === searchInputRef.current && searchQ.trim()) {
           e.preventDefault()
-          addToCart(displayProducts[0])
+          if (displayProducts[0] && !findByBarcode(available, searchQ)) addToCart(displayProducts[0])
+          else void addByBarcode(searchQ.trim())
           setSearchQ('')
           return
         }
@@ -230,7 +248,7 @@ export default function SalesPage() {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [cart.length, saleType, netTotal, saving, displayProducts, addToCart])
+  }, [saving, searchQ, available, displayProducts, addToCart, addByBarcode, openPayment])
 
   return (
     <div className="h-full flex flex-col min-h-0">
@@ -262,7 +280,14 @@ export default function SalesPage() {
               </div>
             </div>
             <div className="flex-1 overflow-y-auto">
-              {displayProducts.length === 0 ? (
+              {productsError && !allProducts ? (
+                <div className="flex flex-col items-center justify-center h-40 gap-2 text-muted-foreground" role="alert">
+                  <p>โหลดรายการสินค้าไม่สำเร็จ</p>
+                  <Button variant="outline" size="sm" onClick={() => mutateProducts()}>ลองใหม่</Button>
+                </div>
+              ) : productsLoading ? (
+                <p className="text-center text-muted-foreground py-10">กำลังโหลด...</p>
+              ) : displayProducts.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-40 text-muted-foreground">
                   <ShoppingCart className="h-12 w-12 mb-2 opacity-20" /><p>ไม่พบสินค้า</p>
                 </div>
@@ -292,7 +317,7 @@ export default function SalesPage() {
                         <p className="font-semibold text-sm truncate">{p.name}</p>
                         <p className="text-[10px] text-muted-foreground">{kindBadge}{p.kind === 'bar' && p.bar_size_baht ? ` · ${p.bar_size_baht} บาท` : ''}</p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {fmtDec(cardWeight)}g · {fmtDec(cardWeight / bahtPerGramFor(p.kind))} บาททอง
+                          {fmtDec(cardWeight)}g · {fmtDec(cardWeight / gramsPerBaht(p.kind))} บาททอง
                           {stockCount > 1 && <span className="text-gold-600"> (ราคาเริ่มต้น)</span>}
                         </p>
                         {previewPrice > 0 && (
@@ -395,7 +420,7 @@ export default function SalesPage() {
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate flex-1">{og.description || `${og.gold_type} ${og.weight}g`}</span>
                         <div className="flex items-center gap-1">
-                          <span className="font-medium">฿{fmt(og.total)}</span>
+                          <span className="font-medium">฿{fmtMoney(og.total)}</span>
                           <button onClick={() => setOldGoldItems(prev => prev.filter((_, j) => j !== i))}><X className="h-3 w-3 text-muted-foreground" /></button>
                         </div>
                       </div>
@@ -411,12 +436,14 @@ export default function SalesPage() {
 
             {/* Sticky footer: summary + pay button */}
             <div className="shrink-0 border-t pt-3 space-y-1 text-sm bg-background">
-              <div className="flex justify-between"><span className="text-muted-foreground">ยอดรวม</span><span>฿{fmt(subtotal)}</span></div>
-              {globalDiscountAmount > 0 && <div className="flex justify-between text-red-600"><span>ส่วนลดท้ายบิล</span><span>-฿{fmt(globalDiscountAmount)}</span></div>}
-              {oldGoldValue > 0 && <div className="flex justify-between text-orange-600"><span>หักทองเก่า</span><span>-฿{fmt(oldGoldValue)}</span></div>}
-              {pointsUsed > 0 && <div className="flex justify-between text-blue-600"><span>ใช้คะแนน ({pointsUsed})</span><span>-฿{fmt(pointsUsed)}</span></div>}
+              <div className="flex justify-between"><span className="text-muted-foreground">ยอดรวม</span><span>฿{fmtMoney(totals.subtotal)}</span></div>
+              {totals.discountAmount > 0 && <div className="flex justify-between text-red-600"><span>ส่วนลดท้ายบิล</span><span>-฿{fmtMoney(totals.discountAmount)}</span></div>}
+              {totals.oldGoldValue > 0 && <div className="flex justify-between text-orange-600"><span>หักทองเก่า</span><span>-฿{fmtMoney(totals.oldGoldValue)}</span></div>}
+              {totals.pointsUsed > 0 && <div className="flex justify-between text-blue-600"><span>ใช้คะแนน ({totals.pointsUsed})</span><span>-฿{fmt(totals.pointsUsed)}</span></div>}
               <div className="flex justify-between font-bold text-base border-t pt-1">
-                <span>ยอดสุทธิ</span><span className="text-gold-700">฿{fmt(netTotal)}</span>
+                {totals.payout > 0
+                  ? <><span>ร้านจ่ายลูกค้า</span><span className="text-orange-600">฿{fmtMoney(totals.payout)}</span></>
+                  : <><span>ยอดสุทธิ</span><span className="text-gold-700">฿{fmtMoney(totals.net)}</span></>}
               </div>
               <div className="flex gap-2 pt-1">
                 <Button variant="outline" size="sm" className="flex-1 text-xs"
@@ -433,9 +460,9 @@ export default function SalesPage() {
               <div className="flex gap-2 pt-1">
                 <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={clearCart}><Trash2 className="h-4 w-4" /></Button>
                 <Button className="flex-1 bg-gold-500 hover:bg-gold-600 text-white"
-                  disabled={saving || (cart.length === 0 && saleType !== 'buy_old')}
-                  onClick={() => { setPayAmount(String(netTotal)); setPaymentOpen(true) }}>
-                  ชำระเงิน ฿{fmt(netTotal)}
+                  disabled={saving || (cart.length === 0 && oldGoldItems.length === 0)}
+                  onClick={openPayment}>
+                  {totals.payout > 0 ? `จ่ายเงินลูกค้า ฿${fmtMoney(totals.payout)}` : `ชำระเงิน ฿${fmtMoney(totals.net)}`}
                 </Button>
               </div>
             </div>
@@ -466,7 +493,7 @@ export default function SalesPage() {
                     <p className="text-xs text-muted-foreground">{typeLabel[s.sale_type]} · {s.items.length} รายการ · {format(new Date(s.created_at), 'dd/MM/yy HH:mm')}{s.customer_name ? ` · ${s.customer_name}` : ''}</p>
                   </div>
                   <div className="text-right shrink-0">
-                    <p className="font-bold text-sm">฿{fmt(s.net_total)}</p>
+                    <p className="font-bold text-sm">฿{fmtMoney(s.net_total)}</p>
                     <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor[s.status]}`}>{statusLabel[s.status]}</span>
                   </div>
                   <div className="flex gap-1 shrink-0">
@@ -492,10 +519,12 @@ export default function SalesPage() {
         open={editPriceIdx !== null} value={editPriceVal} onChange={setEditPriceVal}
         onClose={() => setEditPriceIdx(null)}
         onSave={() => {
-          if (editPriceIdx !== null) {
-            setCart(prev => prev.map((item, i) => i === editPriceIdx ? updateCartItem(item, { unitPrice: parseFloat(editPriceVal) || item.unitPrice }) : item))
-            setEditPriceIdx(null)
-          }
+          if (editPriceIdx === null) return
+          const unitPrice = parseFloat(editPriceVal)
+          const { laborCost } = cart[editPriceIdx]
+          if (!(unitPrice > laborCost)) { toast.error(`ราคาต้องมากกว่าค่ากำเหน็จ ฿${fmtMoney(laborCost)}`); return }
+          setCart(prev => prev.map((item, i) => i === editPriceIdx ? updateCartItem(item, { unitPrice }) : item))
+          setEditPriceIdx(null)
         }}
       />
       <ItemDiscountDialog
@@ -503,22 +532,26 @@ export default function SalesPage() {
         onValueChange={setItemDiscountVal} onTypeChange={setItemDiscountType}
         onClose={() => setItemDiscountIdx(null)}
         onSave={() => {
-          if (itemDiscountIdx !== null) {
-            setCart(prev => prev.map((item, i) => i === itemDiscountIdx ? updateCartItem(item, { discount: parseFloat(itemDiscountVal) || 0, discountType: itemDiscountType }) : item))
-            setItemDiscountIdx(null)
-          }
+          const discount = readDiscount(itemDiscountVal, itemDiscountType)
+          if (itemDiscountIdx === null || discount === null) return
+          setCart(prev => prev.map((item, i) => i === itemDiscountIdx ? updateCartItem(item, { discount, discountType: itemDiscountType }) : item))
+          setItemDiscountIdx(null)
         }}
       />
       <GlobalDiscountDialog
         open={globalDiscountOpen} value={globalDiscountInput} discountType={globalDiscountTypeInput}
         onValueChange={setGlobalDiscountInput} onTypeChange={setGlobalDiscountTypeInput}
         onClose={() => setGlobalDiscountOpen(false)}
-        onSave={() => { setGlobalDiscount(parseFloat(globalDiscountInput) || 0); setGlobalDiscountType(globalDiscountTypeInput); setGlobalDiscountOpen(false) }}
+        onSave={() => {
+          const discount = readDiscount(globalDiscountInput, globalDiscountTypeInput)
+          if (discount === null) return
+          setGlobalDiscount(discount); setGlobalDiscountType(globalDiscountTypeInput); setGlobalDiscountOpen(false)
+        }}
       />
       <PointsDialog
         open={pointsOpen} maxPoints={customerPoints} value={pointsInput} onChange={setPointsInput}
         onClose={() => setPointsOpen(false)}
-        onSave={() => { setPointsUsed(Math.min(parseFloat(pointsInput) || 0, customerPoints)); setPointsOpen(false) }}
+        onSave={() => { setPointsUsed(Math.max(0, Math.min(Math.floor(Number(pointsInput)) || 0, customerPoints))); setPointsOpen(false) }}
       />
       <OldGoldDialog
         open={oldGoldOpen} desc={ogDesc} goldType={ogGoldType} kind={ogKind} condition={ogCondition} weight={ogWeight} price={ogPrice} deductionPercent={ogDeductionPercent}
@@ -529,7 +562,7 @@ export default function SalesPage() {
         onAdd={() => {
           const w = parseFloat(ogWeight)
           const pr = parseFloat(ogPrice) || goldBuyPricePerGram
-          if (!w || !pr) return
+          if (!(w > 0) || !(pr > 0)) { toast.error('กรอกน้ำหนักและราคารับซื้อให้มากกว่า 0'); return }
           const buyback = calcBuybackPrice(w, pr, parseFloat(ogDeductionPercent) || 0)
           setOldGoldItems(prev => [...prev, {
             description: ogDesc,
@@ -543,7 +576,7 @@ export default function SalesPage() {
         }}
       />
       <PaymentDialog
-        open={paymentOpen} netTotal={netTotal} payMethod={payMethod} payAmount={payAmount}
+        open={paymentOpen} netTotal={totals.net} payout={totals.payout} payMethod={payMethod} payAmount={payAmount}
         onMethodChange={setPayMethod} onAmountChange={setPayAmount}
         onClose={() => setPaymentOpen(false)} onConfirm={completeSale} saving={saving}
       />

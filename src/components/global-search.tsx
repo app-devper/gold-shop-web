@@ -88,7 +88,7 @@ function GlobalSearchDialog({ open, onOpenChange }: { open: boolean; onOpenChang
     let alive = true
     Promise.allSettled([
       customerApi.list({ q: debouncedQ, limit: 5 }),
-      productApi.list({ search: debouncedQ }),
+      productApi.list({ search: debouncedQ, limit: 5 }),
       pawnApi.list({ q: debouncedQ, limit: 5 }),
       goldSavingApi.list({ q: debouncedQ, limit: 5 }),
     ]).then(([c, p, pw, gs]) => {

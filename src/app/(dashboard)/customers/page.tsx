@@ -169,9 +169,9 @@ export default function CustomersPage() {
               <FormField control={form.control} name="is_member" render={({ field }) => (
                 <FormItem className="flex items-center gap-3">
                   <FormControl>
-                    <input type="checkbox" checked={field.value} onChange={field.onChange} className="h-4 w-4 rounded border-gray-300" />
+                    <input type="checkbox" checked={field.value} onChange={field.onChange} disabled={!!editing} className="h-4 w-4 rounded border-gray-300" />
                   </FormControl>
-                  <FormLabel className="!mt-0">สมัครสมาชิก</FormLabel>
+                  <FormLabel className="!mt-0">สมัครสมาชิก{editing && ' (เลือกได้เฉพาะตอนเพิ่มลูกค้า)'}</FormLabel>
                 </FormItem>
               )} />
               <DialogFooter>

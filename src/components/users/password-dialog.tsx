@@ -6,7 +6,7 @@ import { useForm } from 'react-hook-form'
 import * as z from 'zod'
 import { toast } from 'sonner'
 import { umApi } from '@/lib/api'
-import { apiErrorMessage } from '@/lib/utils'
+import { apiErrorMessage } from '@/lib/api-error'
 import type { UmUser } from '@/components/users/user-dialog'
 
 import { Button } from '@/components/ui/button'

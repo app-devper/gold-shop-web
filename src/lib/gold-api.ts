@@ -97,9 +97,14 @@ type UpdateItemPayload = {
   note?: string
 }
 
+// The API returns 20 rows unless told otherwise; this asks for every row.
+const ALL_ROWS = 1000
+
 export const productApi = {
   list: (params?: { kind?: ProductKind; search?: string; limit?: number; offset?: number }) =>
     goldApi.get<Product[]>('/api/gold/v1/products', { params }).then(r => r.data),
+  listAll: (params?: { kind?: ProductKind; search?: string }) =>
+    productApi.list({ ...params, limit: ALL_ROWS }).then((products): Product[] => products ?? []),
   get: (id: string) => goldApi.get<Product>(`/api/gold/v1/products/${id}`).then(r => r.data),
   create: (data: CreateProductPayload) =>
     goldApi.post<Product>('/api/gold/v1/products', data).then(r => r.data),
@@ -174,7 +179,8 @@ export const goldSavingApi = {
 
 // ── Inventory Transfers ───────────────────────────────────────────────────────
 export const inventoryApi = {
-  list: () => goldApi.get<InventoryTransfer[]>('/api/gold/v1/inventory/transfers').then(r => r.data),
+  list: (branchId: string) =>
+    goldApi.get<InventoryTransfer[]>('/api/gold/v1/inventory/transfers', { params: { branch_id: branchId } }).then(r => r.data),
   get: (id: string) => goldApi.get<InventoryTransfer>(`/api/gold/v1/inventory/transfers/${id}`).then(r => r.data),
   create: (data: Partial<InventoryTransfer>) => goldApi.post<InventoryTransfer>('/api/gold/v1/inventory/transfers', data).then(r => r.data),
   approve: (id: string) => goldApi.post(`/api/gold/v1/inventory/transfers/${id}/approve`),
