@@ -19,6 +19,13 @@ export function searchStock(products: Product[], query: string): Product[] {
     [p.name, p.sku, p.design, ...(p.items ?? []).map(i => i.barcode)].some(v => v?.toLowerCase().includes(text)))
 }
 
+/** The first product whose own name, SKU or design contains the text; part of a barcode does not count. */
+export function findByName(products: Product[], query: string): Product | null {
+  const text = query.trim().toLowerCase()
+  if (!text) return null
+  return products.find(p => [p.name, p.sku, p.design].some(v => v?.toLowerCase().includes(text))) ?? null
+}
+
 /** The same products, less the pieces already in the cart. */
 export function withoutPieces(products: Product[], pieceIds: (string | undefined)[]): Product[] {
   const taken = new Set(pieceIds)

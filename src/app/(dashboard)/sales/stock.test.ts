@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Product, ProductItem } from '@/types/gold'
-import { findByBarcode, searchStock, withoutPieces } from './stock'
+import { findByBarcode, findByName, searchStock, withoutPieces } from './stock'
 
 const product = (id: string, name: string, barcodes: string[]) =>
   ({ id, name, sku: `SKU-${id}`, design: 'ลายโซ่', items: barcodes.map(b => ({ id: b, barcode: b }) as ProductItem) }) as Product
@@ -25,6 +25,14 @@ describe('searchStock', () => {
     expect(searchStock(stock, '88500').map(p => p.id)).toEqual(['1'])
     expect(searchStock(stock, '(').map(p => p.id)).toEqual([])
     expect(searchStock(stock, ' ')).toHaveLength(2)
+  })
+})
+
+describe('findByName', () => {
+  it('finds the first product by its own words, never by part of a barcode', () => {
+    expect(findByName(stock, 'สร้อย')?.id).toBe('1')
+    expect(findByName(stock, 'ring-261217')).toBeNull()
+    expect(findByName(stock, '88500')).toBeNull()
   })
 })
 

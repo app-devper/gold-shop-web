@@ -25,24 +25,34 @@ function countedOldGold({ saleType, oldGoldItems }: SaleDraft): OldGoldItem[] {
   return saleType === 'sell' ? [] : oldGoldItems
 }
 
-/** The same sums as the API's Sale.CalculateTotals, to the satang: a payment short by any amount leaves the sale unpaid. */
+/**
+ * The same sums as the API's Sale.CalculateTotals, rounded where it rounds: a
+ * payment short by one satang leaves the sale unpaid. Points are the exception:
+ * the API takes them from the customer but not off its net total.
+ */
 export function saleTotals(draft: SaleDraft): SaleTotals {
   const subtotal = roundSatang(draft.cart.reduce((sum, i) => sum + i.total, 0))
   const asked = draft.discountType === 'percent' ? subtotal * (draft.discount / 100) : draft.discount
-  const discountAmount = roundSatang(Math.min(subtotal, Math.max(0, asked)))
+  const discount = Math.min(subtotal, Math.max(0, asked))
   const oldGoldValue = roundSatang(countedOldGold(draft).reduce((sum, i) => sum + i.total, 0))
-  const due = roundSatang(subtotal - discountAmount - oldGoldValue)
+  const due = roundSatang(subtotal - discount - oldGoldValue)
   const pointsUsed = Math.min(Math.max(0, Math.floor(draft.pointsUsed)), Math.max(0, Math.floor(due)))
   return {
-    subtotal, discountAmount, oldGoldValue, pointsUsed,
+    subtotal, discountAmount: roundSatang(discount), oldGoldValue, pointsUsed,
     net: roundSatang(Math.max(0, due - pointsUsed)),
     payout: Math.max(0, -due),
   }
 }
 
 /** Why this sale cannot be paid yet, or null when it can. */
-export function saleProblem({ saleType, cart, oldGoldItems }: SaleDraft): string | null {
-  if (saleType !== 'buy_old') return cart.length === 0 ? 'ยังไม่มีสินค้าในตะกร้า' : null
+export function saleProblem(draft: SaleDraft): string | null {
+  const { saleType, cart, oldGoldItems } = draft
+  if (saleType !== 'buy_old') {
+    if (cart.length === 0) return 'ยังไม่มีสินค้าในตะกร้า'
+    const { net, pointsUsed } = saleTotals(draft)
+    // With nothing left to pay the API would record the whole bill as unpaid.
+    return net === 0 && pointsUsed > 0 ? 'ยังใช้คะแนนจ่ายเต็มทั้งบิลไม่ได้ กรุณาลดจำนวนคะแนน' : null
+  }
   if (cart.length > 0) return 'มีสินค้าในตะกร้า กรุณาเลือก "เปลี่ยน" หรือนำสินค้าออกก่อนรับซื้อ'
   return oldGoldItems.length === 0 ? 'ยังไม่มีรายการทองเก่าที่รับซื้อ' : null
 }
@@ -83,7 +93,10 @@ export function buildSalePayload(draft: SaleDraft, entry: PaymentEntry) {
   }
 }
 
-/** A saved sale's discount in baht; a percent discount is stored as the percent. */
+/**
+ * A saved sale's discount in baht. A percent discount is stored as the percent,
+ * but this till once stored the baht there, so a "percent" over 100 is baht.
+ */
 export function saleDiscountAmount(sale: Pick<Sale, 'subtotal' | 'discount' | 'discount_type'>): number {
-  return sale.discount_type === 'percent' ? roundSatang(sale.subtotal * (sale.discount / 100)) : sale.discount
+  return sale.discount_type === 'percent' && sale.discount <= 100 ? roundSatang(sale.subtotal * (sale.discount / 100)) : sale.discount
 }

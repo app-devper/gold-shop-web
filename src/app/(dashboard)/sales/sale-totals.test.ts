@@ -44,6 +44,13 @@ describe('saleTotals', () => {
   })
 })
 
+describe('a percent that lands on half a satang', () => {
+  it('rounds once, as the API does, so the payment is not 0.01 short', () => {
+    const cart = [updateCartItem(line(), { unitPrice: 20003 })]
+    expect(saleTotals(draft({ cart, discount: 2.5, discountType: 'percent' })).net).toBe(19502.93)
+  })
+})
+
 describe('old gold price', () => {
   it('matches the total the API works out from weight and price', () => {
     const price = 29000 / 15.16
@@ -66,6 +73,14 @@ describe('saleProblem', () => {
     expect(saleProblem(draft({ cart: [] }))).toBeTruthy()
     expect(saleProblem(draft({ saleType: 'buy_old', cart: [] }))).toBeTruthy()
     expect(saleProblem(draft({ saleType: 'buy_old', oldGoldItems: [oldGold(1)] }))).toBeTruthy()
+  })
+})
+
+describe('points', () => {
+  it('cannot pay the whole bill, which the API would keep as unpaid', () => {
+    expect(saleProblem(draft({ pointsUsed: 30000 }))).toBeTruthy()
+    expect(saleProblem(draft({ pointsUsed: 200 }))).toBeNull()
+    expect(saleProblem(draft({ discount: 100, discountType: 'percent' }))).toBeNull()
   })
 })
 
@@ -100,5 +115,8 @@ describe('saleDiscountAmount', () => {
   it('turns a stored percent into baht for the receipt', () => {
     expect(saleDiscountAmount({ subtotal: 30000, discount: 10, discount_type: 'percent' })).toBe(3000)
     expect(saleDiscountAmount({ subtotal: 30000, discount: 10, discount_type: 'amount' })).toBe(10)
+  })
+  it('reads a "percent" over 100 as baht, which the till used to store', () => {
+    expect(saleDiscountAmount({ subtotal: 30000, discount: 3000, discount_type: 'percent' })).toBe(3000)
   })
 })

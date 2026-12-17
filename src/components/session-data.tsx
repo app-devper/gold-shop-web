@@ -11,7 +11,8 @@ const config = {
   // Without this a failed load looks like an empty list. One toast for all
   // loads, so an outage does not fill the screen; a 401 has its own message.
   onError: (error: unknown) => {
-    if (statusOf(error) === 401) return
+    // 404 means there is nothing yet, e.g. no gold price set by a new shop.
+    if (statusOf(error) === 401 || statusOf(error) === 404) return
     toast.error(`โหลดข้อมูลไม่สำเร็จ: ${apiErrorMessage(error, 'กรุณาลองใหม่')}`, { id: 'load-error' })
   },
 }

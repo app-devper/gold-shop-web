@@ -1,3 +1,4 @@
+import { allPages } from './all-pages'
 import { goldApi } from './api'
 import type {
   Branch, Employee, GoldPrice, Customer, Product, ProductCategory, ProductItem, ProductKind,
@@ -97,14 +98,13 @@ type UpdateItemPayload = {
   note?: string
 }
 
-// The API returns 20 rows unless told otherwise; this asks for every row.
-const ALL_ROWS = 1000
+const PRODUCT_PAGE_SIZE = 200
 
 export const productApi = {
   list: (params?: { kind?: ProductKind; search?: string; limit?: number; offset?: number }) =>
     goldApi.get<Product[]>('/api/gold/v1/products', { params }).then(r => r.data),
   listAll: (params?: { kind?: ProductKind; search?: string }) =>
-    productApi.list({ ...params, limit: ALL_ROWS }).then((products): Product[] => products ?? []),
+    allPages<Product>((limit, offset) => productApi.list({ ...params, limit, offset }), PRODUCT_PAGE_SIZE),
   get: (id: string) => goldApi.get<Product>(`/api/gold/v1/products/${id}`).then(r => r.data),
   create: (data: CreateProductPayload) =>
     goldApi.post<Product>('/api/gold/v1/products', data).then(r => r.data),

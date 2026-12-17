@@ -18,7 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { makeCartItem, updateCartItem, calcGoldPrice, calcBuybackPrice, saleTypeLabels, statusColor, statusLabel, typeLabel, fmt, fmtDec, fmtMoney } from './pos-types'
 import type { CartItem } from './pos-types'
 import { buildSalePayload, saleProblem, saleTotals, type SaleDraft } from './sale-totals'
-import { findByBarcode, searchStock, withoutPieces } from './stock'
+import { findByBarcode, findByName, searchStock, withoutPieces } from './stock'
 import {
   CustomerSearchDialog, EditPriceDialog, ItemDiscountDialog,
   GlobalDiscountDialog, PointsDialog, OldGoldDialog,
@@ -87,7 +87,7 @@ export default function SalesPage() {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const { data: currentGoldPrice } = useSWR<GoldPrice>('gold-price-current', () => goldPriceApi.current())
   const { data: allProducts, error: productsError, isLoading: productsLoading, mutate: mutateProducts } =
-    useSWR<Product[]>('products-all', () => productApi.listAll())
+    useSWR<Product[]>('products-all', () => productApi.listAll(), { revalidateOnFocus: false })
   const { customers } = useCustomerSearch(customerSearchQ)
   const { data: salesHistory, isLoading: histLoading, mutate: mutateSales } = useSWR<Sale[]>('sales', () => saleApi.list())
 
@@ -182,7 +182,8 @@ export default function SalesPage() {
       setSaving(true)
       const sale = await saleApi.create(payload)
       setLastSale(sale); setReceiptOpen(true); clearCart(); mutateSales()
-      toast.success('บันทึกการขายสำเร็จ')
+      if (sale.status === 'pending') toast.warning('บันทึกการขายแล้ว แต่ระบบยังถือว่าค้างชำระ กรุณาตรวจสอบยอดในประวัติการขาย')
+      else toast.success('บันทึกการขายสำเร็จ')
     } catch (e) {
       apiToastError(e)
     } finally {
@@ -230,13 +231,17 @@ export default function SalesPage() {
         if (fast && code.length >= MIN_BARCODE_LENGTH && !isTyping(e.target)) {
           // Enter must not also press the button that has the focus.
           e.preventDefault()
-          if (!isDialogOpen()) void addByBarcode(code)
+          // The last receipt may still be open when the next customer's piece is scanned.
+          if (isDialogOpen() && !receiptOpen) { toast.error(`ยังไม่ได้เพิ่ม ${code}: ปิดหน้าต่างที่เปิดอยู่ก่อนแล้วสแกนใหม่`); return }
+          setReceiptOpen(false)
+          void addByBarcode(code)
           return
         }
-        // Enter in the search box: the scanned piece, else the first match.
+        // Enter in the search box: the piece with that barcode, else the first product by name.
         if (e.target === searchInputRef.current && searchQ.trim()) {
           e.preventDefault()
-          if (displayProducts[0] && !findByBarcode(available, searchQ)) addToCart(displayProducts[0])
+          const named = findByBarcode(allProducts ?? [], searchQ) ? null : findByName(available, searchQ)
+          if (named) addToCart(named)
           else void addByBarcode(searchQ.trim())
           setSearchQ('')
           return
@@ -248,7 +253,7 @@ export default function SalesPage() {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [saving, searchQ, available, displayProducts, addToCart, addByBarcode, openPayment])
+  }, [saving, searchQ, allProducts, available, receiptOpen, addToCart, addByBarcode, openPayment])
 
   return (
     <div className="h-full flex flex-col min-h-0">
