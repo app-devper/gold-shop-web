@@ -10,6 +10,7 @@ import * as z from 'zod'
 
 import { rewardApi } from '@/lib/gold-api'
 import { useCustomerSearch } from '@/lib/use-customer-search'
+import { endOfLocalDay, localDay, startOfLocalDay } from '@/lib/dates'
 import { apiToastError } from '@/lib/api-toast'
 import { useAuthStore } from '@/store/auth'
 import type { Reward, Customer } from '@/types/gold'
@@ -23,15 +24,20 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Label } from '@/components/ui/label'
 
 const schema = z.object({
+  code: z.string().trim().min(1, 'กรอกรหัสรางวัล'),
   name: z.string().min(1),
   description: z.string().optional().or(z.literal('')),
   points_required: z.coerce.number().min(1),
   quantity: z.coerce.number().min(1),
   valid_from: z.string().min(1),
   valid_until: z.string().min(1),
-})
+}).refine(v => v.valid_until >= v.valid_from, { path: ['valid_until'], message: 'วันหมดอายุต้องไม่ก่อนวันเริ่มใช้' })
 
-type FormValues = { name: string; description: string; points_required: number; quantity: number; valid_from: string; valid_until: string }
+type FormValues = { code: string; name: string; description: string; points_required: number; quantity: number; valid_from: string; valid_until: string }
+
+const emptyReward = (): FormValues => ({
+  code: '', name: '', description: '', points_required: 100, quantity: 10, valid_from: localDay(), valid_until: '',
+})
 
 const fmt = (n: number) => new Intl.NumberFormat('th-TH', { maximumFractionDigits: 0 }).format(n)
 
@@ -49,13 +55,17 @@ export default function RewardsPage() {
 
   const form = useForm<FormValues>({
     resolver: zodResolver(schema) as unknown as Resolver<FormValues>,
-    defaultValues: { name: '', description: '', points_required: 100, quantity: 10, valid_from: new Date().toISOString().split('T')[0], valid_until: '' },
+    defaultValues: emptyReward(),
   })
 
   const onSubmit = async (values: FormValues) => {
     try {
       setSaving(true)
-      await rewardApi.create(values)
+      await rewardApi.create({
+        ...values,
+        valid_from: startOfLocalDay(values.valid_from),
+        valid_until: endOfLocalDay(values.valid_until),
+      })
       toast.success('เพิ่มรางวัลสำเร็จ')
       mutate(); setOpen(false)
     } catch (e) { apiToastError(e) }
@@ -73,6 +83,7 @@ export default function RewardsPage() {
         branch_id: branchId,
       })
       toast.success('แลกรางวัลสำเร็จ')
+      mutate()
       setRedeemOpen(false); setRedeemCustomer(null); setRedeemCustomerQ(''); setRedeemRewardId('')
     } catch (e) { apiToastError(e) }
     finally { setSaving(false) }
@@ -84,7 +95,7 @@ export default function RewardsPage() {
         <h1 className="text-3xl font-bold tracking-tight">รางวัล</h1>
         <div className="flex gap-2">
           <Button variant="outline" onClick={() => setRedeemOpen(true)}>แลกรางวัล</Button>
-          <Button onClick={() => { form.reset(); setOpen(true) }} className="gap-2"><Plus className="h-4 w-4" />เพิ่มรางวัล</Button>
+          <Button onClick={() => { form.reset(emptyReward()); setOpen(true) }} className="gap-2"><Plus className="h-4 w-4" />เพิ่มรางวัล</Button>
         </div>
       </div>
 
@@ -131,6 +142,9 @@ export default function RewardsPage() {
           <DialogHeader><DialogTitle>เพิ่มรางวัล</DialogTitle></DialogHeader>
           <Form {...form}>
             <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+              <FormField control={form.control} name="code" render={({ field }) => (
+                <FormItem><FormLabel>รหัสรางวัล</FormLabel><FormControl><Input placeholder="เช่น RW-001" {...field} /></FormControl><FormMessage /></FormItem>
+              )} />
               <FormField control={form.control} name="name" render={({ field }) => (
                 <FormItem><FormLabel>ชื่อรางวัล</FormLabel><FormControl><Input {...field} /></FormControl><FormMessage /></FormItem>
               )} />

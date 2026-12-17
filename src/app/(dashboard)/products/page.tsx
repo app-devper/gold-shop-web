@@ -6,6 +6,7 @@ import { Plus, Pencil, Trash2, MoreHorizontal, Package, Layers, Boxes } from 'lu
 import { toast } from 'sonner'
 
 import { productApi } from '@/lib/gold-api'
+import { useDebounced } from '@/lib/use-debounced'
 import { apiToastError } from '@/lib/api-toast'
 import type { Product, ProductCategory, ProductItem, ProductKind } from '@/types/gold'
 import { PRODUCT_CATEGORY_LABELS } from '@/types/gold'
@@ -41,10 +42,11 @@ const statusColor: Record<string, string> = {
 export default function ProductsPage() {
   const [kind, setKind] = useState<ProductKind>('ornament')
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebounced(search.trim(), 250)
 
   const { data: products, isLoading, mutate } = useSWR<Product[]>(
-    ['products', kind, search],
-    () => productApi.list({ kind, search }),
+    ['products', kind, debouncedSearch],
+    () => productApi.listAll({ kind, search: debouncedSearch || undefined }),
   )
 
   const [productDialog, setProductDialog] = useState<{ mode: 'create' | 'edit'; product?: Product } | null>(null)
@@ -166,7 +168,8 @@ export default function ProductsPage() {
       </Tabs>
 
       <ProductFormDialog
-        key={productDialog?.product?.id ?? 'new'}
+        // A new form each time it opens: one product's fields must not be left in the next.
+        key={productDialog ? `${productDialog.mode}-${productDialog.product?.id ?? ''}` : 'closed'}
         state={productDialog}
         defaultKind={kind}
         onClose={() => setProductDialog(null)}
@@ -209,9 +212,6 @@ function ProductFormDialog({
   const [description, setDescription] = useState(editing?.description ?? '')
   const [note, setNote] = useState(editing?.note ?? '')
   const [saving, setSaving] = useState(false)
-
-  // Reset form when dialog opens for a different product.
-  useState(() => { /* no-op: state is recomputed via key */ })
 
   const submit = async () => {
     if (!sku.trim()) { toast.error('กรอก SKU'); return }

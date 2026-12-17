@@ -7,7 +7,8 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { Customer, Sale, Product, ProductItem, ProductKind, OldGoldCondition } from '@/types/gold'
 import { OLD_GOLD_CONDITION_LABELS } from '@/types/gold'
-import { fmt, fmtDec, calcGoldPrice, statusLabel, typeLabel } from './pos-types'
+import { fmt, fmtDec, fmtMoney, roundSatang, calcBuybackPrice, calcGoldPrice, statusLabel, typeLabel } from './pos-types'
+import { saleDiscountAmount } from './sale-totals'
 import { format } from 'date-fns'
 
 type DialogDiscountType = 'amount' | 'percent'
@@ -37,7 +38,7 @@ export function ProductItemPickerDialog({
         ) : (
           <div className="max-h-80 overflow-y-auto divide-y rounded-md border">
             {items.map(item => {
-              const price = calcGoldPrice(item.weight_grams, item.labor_cost, goldSellPricePerBaht, product?.kind)
+              const price = calcGoldPrice(item.weight_grams, item.labor_cost, goldSellPricePerBaht, product?.kind ?? 'bar')
               return (
                 <button
                   key={item.id}
@@ -205,9 +206,8 @@ export function OldGoldDialog({
   onClose: () => void; onAdd: () => void
 }) {
   const pricePerGram = parseFloat(price) || defaultPricePerGram || 0
-  const grossTotal = (parseFloat(weight) || 0) * pricePerGram
-  const deduction = grossTotal * ((parseFloat(deductionPercent) || 0) / 100)
-  const total = Math.max(0, grossTotal - deduction)
+  const { gross_total: grossTotal, deduction_amount: deduction, total } =
+    calcBuybackPrice(parseFloat(weight) || 0, pricePerGram, parseFloat(deductionPercent) || 0)
   return (
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent className="sm:max-w-sm">
@@ -256,9 +256,9 @@ export function OldGoldDialog({
           <div><Label>เปอร์เซ็นต์หักร้าน (%)</Label><Input type="number" min={0} max={100} value={deductionPercent} onChange={e => onDeductionPercentChange(e.target.value)} /></div>
           {weight && pricePerGram > 0 && !isNaN(total) && (
             <div className="rounded-lg border bg-muted/40 p-3 text-sm space-y-1">
-              <div className="flex justify-between text-muted-foreground"><span>มูลค่าก่อนหัก</span><span>฿{fmt(grossTotal)}</span></div>
-              {deduction > 0 && <div className="flex justify-between text-orange-600"><span>หักร้าน</span><span>-฿{fmt(deduction)}</span></div>}
-              <div className="flex justify-between font-semibold text-gold-700 border-t pt-1"><span>ราคารับซื้อสุทธิ</span><span>฿{fmt(total)}</span></div>
+              <div className="flex justify-between text-muted-foreground"><span>มูลค่าก่อนหัก</span><span>฿{fmtMoney(grossTotal)}</span></div>
+              {deduction > 0 && <div className="flex justify-between text-orange-600"><span>หักร้าน</span><span>-฿{fmtMoney(deduction)}</span></div>}
+              <div className="flex justify-between font-semibold text-gold-700 border-t pt-1"><span>ราคารับซื้อสุทธิ</span><span>฿{fmtMoney(total)}</span></div>
             </div>
           )}
         </div>
@@ -272,8 +272,8 @@ export function OldGoldDialog({
 }
 
 // ─── Payment ──────────────────────────────────────────────────────────────────
-export function PaymentDialog({ open, netTotal, payMethod, payAmount, onMethodChange, onAmountChange, onClose, onConfirm, saving }: {
-  open: boolean; netTotal: number; payMethod: string; payAmount: string
+export function PaymentDialog({ open, netTotal, payout, payMethod, payAmount, onMethodChange, onAmountChange, onClose, onConfirm, saving }: {
+  open: boolean; netTotal: number; payout: number; payMethod: string; payAmount: string
   onMethodChange: (v: 'cash' | 'transfer' | 'credit_card') => void
   onAmountChange: (v: string) => void; onClose: () => void; onConfirm: () => void; saving: boolean
 }) {
@@ -281,17 +281,18 @@ export function PaymentDialog({ open, netTotal, payMethod, payAmount, onMethodCh
     { key: 'cash', label: 'เงินสด' }, { key: 'transfer', label: 'โอนเงิน' }, { key: 'credit_card', label: 'บัตรเครดิต' },
   ]
   const paid = parseFloat(payAmount) || 0
-  const change = paid - netTotal
+  const change = roundSatang(paid - netTotal)
+  const isShort = netTotal > 0 && payMethod === 'cash' && change < 0
   return (
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader><DialogTitle>ชำระเงิน</DialogTitle></DialogHeader>
         <div className="space-y-4">
           <div className="rounded-lg bg-gold-50 border border-gold-200 p-3 text-center">
-            <p className="text-sm text-muted-foreground">ยอดที่ต้องชำระ</p>
-            <p className="text-3xl font-bold text-gold-700">฿{fmt(netTotal)}</p>
+            <p className="text-sm text-muted-foreground">{payout > 0 ? 'ร้านจ่ายให้ลูกค้า' : 'ยอดที่ต้องชำระ'}</p>
+            <p className="text-3xl font-bold text-gold-700">฿{fmtMoney(payout > 0 ? payout : netTotal)}</p>
           </div>
-          <div>
+          {netTotal > 0 && <div>
             <Label className="mb-2 block">ช่องทางชำระเงิน</Label>
             <div className="grid grid-cols-3 gap-2">
               {methods.map(m => (
@@ -301,19 +302,21 @@ export function PaymentDialog({ open, netTotal, payMethod, payAmount, onMethodCh
                 </button>
               ))}
             </div>
-          </div>
-          {payMethod === 'cash' && (
+          </div>}
+          {netTotal > 0 && payMethod === 'cash' && (
             <div>
-              <Label>รับเงินมา (บาท)</Label>
-              <Input type="number" value={payAmount} onChange={e => onAmountChange(e.target.value)} />
-              {change >= 0 && <p className="text-sm text-green-600 mt-1 font-semibold">เงินทอน: ฿{fmt(change)}</p>}
+              <Label htmlFor="cash-received">รับเงินมา (บาท)</Label>
+              <Input id="cash-received" type="number" value={payAmount} onChange={e => onAmountChange(e.target.value)} />
+              {isShort
+                ? <p className="text-sm text-red-600 mt-1 font-semibold" role="alert">ขาดอีก ฿{fmtMoney(-change)}</p>
+                : <p className="text-sm text-green-600 mt-1 font-semibold">เงินทอน: ฿{fmtMoney(change)}</p>}
             </div>
           )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>ยกเลิก</Button>
-          <Button className="bg-gold-500 hover:bg-gold-600 text-white" onClick={onConfirm} disabled={saving}>
-            {saving ? 'กำลังบันทึก...' : 'ยืนยันการชำระเงิน'}
+          <Button className="bg-gold-500 hover:bg-gold-600 text-white" onClick={onConfirm} disabled={saving || isShort}>
+            {saving ? 'กำลังบันทึก...' : payout > 0 ? 'ยืนยันการจ่ายเงิน' : 'ยืนยันการชำระเงิน'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -351,7 +354,7 @@ export function ReceiptDialog({ open, sale, onClose }: { open: boolean; sale: Sa
                   </p>
                   <p className="text-[11px] text-muted-foreground">ทอง ฿{fmt(item.unit_price ?? 0)} · กำเหน็จ ฿{fmt(item.labor_cost ?? 0)}</p>
                 </div>
-                <span className="font-medium ml-2">฿{fmt(item.total)}</span>
+                <span className="font-medium ml-2">฿{fmtMoney(item.total)}</span>
               </div>
             ))}
           </div>
@@ -361,17 +364,17 @@ export function ReceiptDialog({ open, sale, onClose }: { open: boolean; sale: Sa
               {sale.old_gold_items.map((item, i) => (
                 <div key={i} className="flex justify-between text-xs">
                   <span className="truncate">{item.description || `${item.gold_type} ${fmtDec(item.weight)}g`}</span>
-                  <span>฿{fmt(item.total)}</span>
+                  <span>฿{fmtMoney(item.total)}</span>
                 </div>
               ))}
             </div>
           )}
           <div className="border-t pt-2 space-y-1">
-            <div className="flex justify-between text-muted-foreground"><span>ยอดรวม</span><span>฿{fmt(sale.subtotal)}</span></div>
-            {sale.discount > 0 && <div className="flex justify-between text-red-600"><span>ส่วนลด</span><span>-฿{fmt(sale.discount)}</span></div>}
-            {sale.old_gold_value > 0 && <div className="flex justify-between text-orange-600"><span>ทองเก่า</span><span>-฿{fmt(sale.old_gold_value)}</span></div>}
+            <div className="flex justify-between text-muted-foreground"><span>ยอดรวม</span><span>฿{fmtMoney(sale.subtotal)}</span></div>
+            {sale.discount > 0 && <div className="flex justify-between text-red-600"><span>ส่วนลด</span><span>-฿{fmtMoney(saleDiscountAmount(sale))}</span></div>}
+            {sale.old_gold_value > 0 && <div className="flex justify-between text-orange-600"><span>ทองเก่า</span><span>-฿{fmtMoney(sale.old_gold_value)}</span></div>}
             {sale.points_used > 0 && <div className="flex justify-between text-blue-600"><span>คะแนน</span><span>-฿{fmt(sale.points_used)}</span></div>}
-            <div className="flex justify-between font-bold text-base border-t pt-1"><span>ยอดสุทธิ</span><span className="text-gold-700">฿{fmt(sale.net_total)}</span></div>
+            <div className="flex justify-between font-bold text-base border-t pt-1"><span>ยอดสุทธิ</span><span className="text-gold-700">฿{fmtMoney(sale.net_total)}</span></div>
           </div>
           {sale.points_earned > 0 && <p className="text-center text-xs text-green-600">ได้รับคะแนน {sale.points_earned} คะแนน</p>}
         </div>
@@ -419,7 +422,7 @@ export function SaleDetailDialog({ open, sale, onClose }: { open: boolean; sale:
                   </p>
                   <p className="text-[11px] text-muted-foreground">ทอง ฿{fmt(item.unit_price ?? 0)} · กำเหน็จ ฿{fmt(item.labor_cost ?? 0)} · ฿{fmt(item.price_per_gram ?? 0)}/g</p>
                 </div>
-                <p className="font-medium">฿{fmt(item.total)}</p>
+                <p className="font-medium">฿{fmtMoney(item.total)}</p>
               </div>
             ))}
           </div>
@@ -433,16 +436,16 @@ export function SaleDetailDialog({ open, sale, onClose }: { open: boolean; sale:
                       {item.kind === 'bar' ? 'ทองแท่ง' : 'รูปพรรณ'} · {item.gold_type} · {fmtDec(item.weight)}g · หัก {item.deduction_percent ?? 0}%
                     </p>
                   </div>
-                  <p className="font-medium text-orange-700">฿{fmt(item.total)}</p>
+                  <p className="font-medium text-orange-700">฿{fmtMoney(item.total)}</p>
                 </div>
               ))}
             </div>
           )}
           <div className="rounded border p-3 space-y-1">
-            <div className="flex justify-between"><span>ยอดรวม</span><span>฿{fmt(sale.subtotal)}</span></div>
-            {sale.discount > 0 && <div className="flex justify-between text-red-600"><span>ส่วนลด</span><span>-฿{fmt(sale.discount)}</span></div>}
-            {sale.old_gold_value > 0 && <div className="flex justify-between text-orange-600"><span>ทองเก่า</span><span>-฿{fmt(sale.old_gold_value)}</span></div>}
-            <div className="flex justify-between font-bold border-t pt-1"><span>ยอดสุทธิ</span><span>฿{fmt(sale.net_total)}</span></div>
+            <div className="flex justify-between"><span>ยอดรวม</span><span>฿{fmtMoney(sale.subtotal)}</span></div>
+            {sale.discount > 0 && <div className="flex justify-between text-red-600"><span>ส่วนลด</span><span>-฿{fmtMoney(saleDiscountAmount(sale))}</span></div>}
+            {sale.old_gold_value > 0 && <div className="flex justify-between text-orange-600"><span>ทองเก่า</span><span>-฿{fmtMoney(sale.old_gold_value)}</span></div>}
+            <div className="flex justify-between font-bold border-t pt-1"><span>ยอดสุทธิ</span><span>฿{fmtMoney(sale.net_total)}</span></div>
           </div>
         </div>
         <DialogFooter><Button variant="outline" onClick={onClose}>ปิด</Button></DialogFooter>

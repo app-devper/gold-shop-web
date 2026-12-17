@@ -7,8 +7,9 @@ import { th } from 'date-fns/locale'
 import { TrendingUp, ShoppingCart, Landmark, PiggyBank, AlertTriangle, CheckCircle, RefreshCw, ArrowDownLeft, ArrowUpRight, Gem } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { reportApi, goldPriceApi } from '@/lib/gold-api'
+import { BAHT_GRAM_BAR, BAHT_GRAM_ORNAMENT, pricePerGram } from '@/lib/gold-weight'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import type { DashboardData, GoldPrice } from '@/types/gold'
+import type { DashboardData, GoldPrice, ProductKind } from '@/types/gold'
 
 const fmt = (n: number) => new Intl.NumberFormat('th-TH', { maximumFractionDigits: 0 }).format(n)
 
@@ -26,10 +27,8 @@ function KpiCard({ title, value, icon: Icon, color }: { title: string; value: st
   )
 }
 
-const BAHT_GRAM = 15.244
-
-function GoldPriceItem({ label, price, isUp }: { label: string; price: number; isUp: boolean }) {
-  const perGram = price > 0 ? Math.round(price / BAHT_GRAM) : 0
+function GoldPriceItem({ label, price, kind, isUp }: { label: string; price: number; kind: ProductKind; isUp: boolean }) {
+  const perGram = pricePerGram(price, kind)
   return (
     <div className="rounded-lg bg-white/20 px-3 py-2.5">
       <div className="flex items-center gap-1 mb-1">
@@ -85,7 +84,7 @@ export default function DashboardPage() {
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <Gem className="h-5 w-5" />
-              <span className="font-bold text-lg">ราคาทองวันนี้ (ต่อบาท = 15.244 ก.)</span>
+              <span className="font-bold text-lg">ราคาทองวันนี้ (ต่อบาท: แท่ง {BAHT_GRAM_BAR} ก. · รูปพรรณ {BAHT_GRAM_ORNAMENT} ก.)</span>
             </div>
             <div className="text-right">
               <p className="text-white/80 text-xs">อัปเดต: {format(new Date(goldPrice.date), 'HH:mm')}</p>
@@ -93,10 +92,10 @@ export default function DashboardPage() {
             </div>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <GoldPriceItem label="ทองแท่ง รับซื้อ" price={goldPrice.gold_bar_buy} isUp={false} />
-            <GoldPriceItem label="ทองแท่ง ขายออก" price={goldPrice.gold_bar_sell} isUp={true} />
-            <GoldPriceItem label="ทองรูปพรรณ รับซื้อ" price={goldPrice.gold_ornament_buy} isUp={false} />
-            <GoldPriceItem label="ทองรูปพรรณ ขายออก" price={goldPrice.gold_ornament_sell} isUp={true} />
+            <GoldPriceItem label="ทองแท่ง รับซื้อ" kind="bar" price={goldPrice.gold_bar_buy} isUp={false} />
+            <GoldPriceItem label="ทองแท่ง ขายออก" kind="bar" price={goldPrice.gold_bar_sell} isUp={true} />
+            <GoldPriceItem label="ทองรูปพรรณ รับซื้อ" kind="ornament" price={goldPrice.gold_ornament_buy} isUp={false} />
+            <GoldPriceItem label="ทองรูปพรรณ ขายออก" kind="ornament" price={goldPrice.gold_ornament_sell} isUp={true} />
           </div>
         </div>
       )}

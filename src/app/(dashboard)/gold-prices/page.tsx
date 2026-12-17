@@ -18,7 +18,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { apiErrorMessage } from '@/lib/utils'
+import { BAHT_GRAM_BAR, BAHT_GRAM_ORNAMENT, gramsPerBaht, pricePerGram } from '@/lib/gold-weight'
+import { apiErrorMessage } from '@/lib/api-error'
 
 const schema = z.object({
   gold_bar_buy: z.coerce.number().positive(),
@@ -36,7 +37,6 @@ type FormValues = {
 
 const fmt = (n: number) => new Intl.NumberFormat('th-TH', { maximumFractionDigits: 2 }).format(n)
 const fmtInt = (n: number) => new Intl.NumberFormat('th-TH', { maximumFractionDigits: 0 }).format(n)
-const BAHT_GRAM = 15.244
 
 function GoldCalculator({ current }: { current: GoldPrice }) {
   const [goldType, setGoldType] = useState<'bar' | 'ornament'>('bar')
@@ -49,8 +49,9 @@ function GoldCalculator({ current }: { current: GoldPrice }) {
   const makingFeeNum = parseFloat(makingFee) || 0
 
   // แปลงเป็นบาทไทยเสมอ
-  const weightInBaht = inputUnit === 'gram' ? weightNum / BAHT_GRAM : weightNum
-  const weightInGram = inputUnit === 'baht' ? weightNum * BAHT_GRAM : weightNum
+  const bahtGram = gramsPerBaht(goldType)
+  const weightInBaht = inputUnit === 'gram' ? weightNum / bahtGram : weightNum
+  const weightInGram = inputUnit === 'baht' ? weightNum * bahtGram : weightNum
 
   const buyPrice = goldType === 'bar' ? current.gold_bar_buy : current.gold_ornament_buy
   const sellPrice = goldType === 'bar' ? current.gold_bar_sell : current.gold_ornament_sell
@@ -97,7 +98,7 @@ function GoldCalculator({ current }: { current: GoldPrice }) {
           </div>
           <div>
             <p className="text-xs text-muted-foreground mb-1.5">น้ำหนัก ({inputUnit === 'baht' ? 'บาท' : 'กรัม'})</p>
-            <Input type="number" step="0.01" placeholder={inputUnit === 'baht' ? 'เช่น 2' : 'เช่น 15.244'} value={weight} onChange={e => setWeight(e.target.value)} />
+            <Input type="number" step="0.01" placeholder={inputUnit === 'baht' ? 'เช่น 2' : `เช่น ${bahtGram}`} value={weight} onChange={e => setWeight(e.target.value)} />
           </div>
         </div>
 
@@ -142,10 +143,10 @@ function GoldCalculator({ current }: { current: GoldPrice }) {
 
         {/* สูตรอ้างอิง */}
         <div className="rounded-lg bg-gray-50 border p-3 text-xs text-muted-foreground space-y-1">
-          <p className="font-semibold text-gray-600">สูตรอ้างอิง (1 บาทไทย = {BAHT_GRAM} กรัม)</p>
+          <p className="font-semibold text-gray-600">สูตรอ้างอิง (1 บาทไทย = ทองแท่ง {BAHT_GRAM_BAR} กรัม, รูปพรรณ {BAHT_GRAM_ORNAMENT} กรัม)</p>
           <p>• ทองแท่ง: น้ำหนัก(บาท) × ราคา/บาท</p>
           <p>• ทองรูปพรรณ (ซื้อ): น้ำหนัก(บาท) × ราคา/บาท + ค่ากำเหน็จ</p>
-          <p>• ราคา/กรัม = ราคา/บาท ÷ {BAHT_GRAM}</p>
+          <p>• ราคา/กรัม = ราคา/บาท ÷ {bahtGram}</p>
         </div>
       </CardContent>
     </Card>
@@ -217,16 +218,16 @@ export default function GoldPricePage() {
         <>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             {[
-              { label: 'ทองคำแท่ง (รับซื้อ)', value: current.gold_bar_buy },
-              { label: 'ทองคำแท่ง (ขาย)', value: current.gold_bar_sell },
-              { label: 'ทองรูปพรรณ (รับซื้อ)', value: current.gold_ornament_buy },
-              { label: 'ทองรูปพรรณ (ขาย)', value: current.gold_ornament_sell },
-            ].map(({ label, value }) => (
+              { label: 'ทองคำแท่ง (รับซื้อ)', kind: 'bar' as const, value: current.gold_bar_buy },
+              { label: 'ทองคำแท่ง (ขาย)', kind: 'bar' as const, value: current.gold_bar_sell },
+              { label: 'ทองรูปพรรณ (รับซื้อ)', kind: 'ornament' as const, value: current.gold_ornament_buy },
+              { label: 'ทองรูปพรรณ (ขาย)', kind: 'ornament' as const, value: current.gold_ornament_sell },
+            ].map(({ label, kind, value }) => (
               <Card key={label}>
                 <CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">{label}</CardTitle></CardHeader>
                 <CardContent>
                   <p className="text-2xl font-bold text-gold-700">฿{fmtInt(value)}</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">฿{fmtInt(Math.round(value / BAHT_GRAM))}/กรัม</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">฿{fmtInt(pricePerGram(value, kind))}/กรัม</p>
                 </CardContent>
               </Card>
             ))}

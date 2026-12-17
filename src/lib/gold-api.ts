@@ -1,3 +1,4 @@
+import { allPages } from './all-pages'
 import { goldApi } from './api'
 import type {
   Branch, Employee, GoldPrice, Customer, Product, ProductCategory, ProductItem, ProductKind,
@@ -97,9 +98,13 @@ type UpdateItemPayload = {
   note?: string
 }
 
+const PRODUCT_PAGE_SIZE = 200
+
 export const productApi = {
   list: (params?: { kind?: ProductKind; search?: string; limit?: number; offset?: number }) =>
     goldApi.get<Product[]>('/api/gold/v1/products', { params }).then(r => r.data),
+  listAll: (params?: { kind?: ProductKind; search?: string }) =>
+    allPages<Product>((limit, offset) => productApi.list({ ...params, limit, offset }), PRODUCT_PAGE_SIZE),
   get: (id: string) => goldApi.get<Product>(`/api/gold/v1/products/${id}`).then(r => r.data),
   create: (data: CreateProductPayload) =>
     goldApi.post<Product>('/api/gold/v1/products', data).then(r => r.data),
@@ -174,7 +179,8 @@ export const goldSavingApi = {
 
 // ── Inventory Transfers ───────────────────────────────────────────────────────
 export const inventoryApi = {
-  list: () => goldApi.get<InventoryTransfer[]>('/api/gold/v1/inventory/transfers').then(r => r.data),
+  list: (branchId: string) =>
+    goldApi.get<InventoryTransfer[]>('/api/gold/v1/inventory/transfers', { params: { branch_id: branchId } }).then(r => r.data),
   get: (id: string) => goldApi.get<InventoryTransfer>(`/api/gold/v1/inventory/transfers/${id}`).then(r => r.data),
   create: (data: Partial<InventoryTransfer>) => goldApi.post<InventoryTransfer>('/api/gold/v1/inventory/transfers', data).then(r => r.data),
   approve: (id: string) => goldApi.post(`/api/gold/v1/inventory/transfers/${id}/approve`),

@@ -40,7 +40,7 @@ export default function GoldSavingsPage() {
   const userRole = useAuthStore(s => s.userRole)
   const isAdmin = userRole === 'SUPER' || userRole === 'ADMIN'
 
-  const { data: accounts, isLoading, mutate } = useSWR<GoldSaving[]>('gold-savings', () => goldSavingApi.list())
+  const { data: accounts, isLoading, mutate } = useSWR<GoldSaving[]>('gold-savings', () => goldSavingApi.list({ limit: 1000 }))
   const { data: currentGoldPrice } = useSWR('gold-price-current', () => goldPriceApi.current())
 
   // Dialog state

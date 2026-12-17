@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 
 import { inventoryApi, branchApi } from '@/lib/gold-api'
 import { apiToastError } from '@/lib/api-toast'
+import { useAuthStore } from '@/store/auth'
 import type { InventoryTransfer, Branch } from '@/types/gold'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -24,7 +25,11 @@ const statusColor: Record<string, string> = {
 }
 
 export default function InventoryPage() {
-  const { data: transfers, isLoading, mutate } = useSWR<InventoryTransfer[]>('inventory-transfers', inventoryApi.list)
+  const branchId = useAuthStore(s => s.branchId)
+  const { data: transfers, error, isLoading, mutate } = useSWR<InventoryTransfer[]>(
+    branchId ? ['inventory-transfers', branchId] : null,
+    () => inventoryApi.list(branchId!),
+  )
   const { data: branches } = useSWR<Branch[]>('branches', branchApi.list)
   const [detail, setDetail] = useState<InventoryTransfer | null>(null)
 
@@ -62,6 +67,11 @@ export default function InventoryPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
+                  {!transfers?.length && (
+                    <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
+                      {!branchId ? 'บัญชีนี้ยังไม่ได้ผูกกับสาขา หากเพิ่งผูก กรุณาออกจากระบบแล้วเข้าใหม่' : error ? 'โหลดรายการโอนไม่สำเร็จ' : 'ไม่มีรายการโอน'}
+                    </TableCell></TableRow>
+                  )}
                   {transfers?.map(t => (
                     <TableRow key={t.id}>
                       <TableCell className="font-mono font-medium">{t.transfer_number}</TableCell>

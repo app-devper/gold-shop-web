@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import useSWR from 'swr'
-import { format } from 'date-fns'
+import { format, parseISO } from 'date-fns'
 import { Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -10,6 +10,7 @@ import { useForm, type Resolver } from 'react-hook-form'
 import * as z from 'zod'
 
 import { expenseApi } from '@/lib/gold-api'
+import { localDay, startOfDayUtc } from '@/lib/dates'
 import { apiToastError } from '@/lib/api-toast'
 import { useAuthStore } from '@/store/auth'
 import type { Expense, ExpenseCategory } from '@/types/gold'
@@ -41,6 +42,8 @@ const statusColor: Record<string, string> = {
   rejected: 'bg-red-100 text-red-700',
 }
 
+const NO_BRANCH = 'บัญชีนี้ยังไม่ได้ผูกกับสาขา หากเพิ่งผูก กรุณาออกจากระบบแล้วเข้าใหม่'
+
 const fmt = (n: number) => new Intl.NumberFormat('th-TH', { maximumFractionDigits: 0 }).format(n)
 
 export default function ExpensesPage() {
@@ -57,15 +60,23 @@ export default function ExpensesPage() {
     resolver: zodResolver(schema) as unknown as Resolver<FormValues>,
     defaultValues: {
       category_id: '', description: '', amount: 0,
-      expense_date: new Date().toISOString().split('T')[0],
+      expense_date: localDay(),
       receipt_number: '', notes: '',
     },
   })
 
   const onSubmit = async (values: FormValues) => {
+    if (!branchId) { toast.error(NO_BRANCH); return }
     try {
       setSaving(true)
-      await expenseApi.create(values)
+      const { notes, expense_date, ...expense } = values
+      await expenseApi.create({
+        ...expense,
+        branch_id: branchId,
+        expense_date: startOfDayUtc(expense_date),
+        // The API keeps no note of its own, so it goes with the description.
+        description: notes ? `${expense.description} (${notes})` : expense.description,
+      })
       toast.success('บันทึกค่าใช้จ่ายสำเร็จ')
       mutate(); setOpen(false)
     } catch (e) { apiToastError(e) }
@@ -78,7 +89,7 @@ export default function ExpensesPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-3xl font-bold tracking-tight">ค่าใช้จ่าย</h1>
-        <Button onClick={() => { form.reset({ category_id: '', description: '', amount: 0, expense_date: new Date().toISOString().split('T')[0], receipt_number: '', notes: '' }); setOpen(true) }} className="gap-2">
+        <Button onClick={() => { form.reset({ category_id: '', description: '', amount: 0, expense_date: localDay(), receipt_number: '', notes: '' }); setOpen(true) }} className="gap-2">
           <Plus className="h-4 w-4" />เพิ่มค่าใช้จ่าย
         </Button>
       </div>
@@ -97,14 +108,14 @@ export default function ExpensesPage() {
                 </TableHeader>
                 <TableBody>
                   {!expenses?.length ? (
-                    <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">ไม่มีรายการค่าใช้จ่าย</TableCell></TableRow>
+                    <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">{branchId ? 'ไม่มีรายการค่าใช้จ่าย' : NO_BRANCH}</TableCell></TableRow>
                   ) : expenses.map(e => (
                     <TableRow key={e.id}>
                       <TableCell className="font-mono text-sm">{e.expense_number}</TableCell>
                       <TableCell>{getCategoryName(e.category_id)}</TableCell>
                       <TableCell>{e.description}</TableCell>
                       <TableCell className="font-medium">฿{fmt(e.amount)}</TableCell>
-                      <TableCell>{format(new Date(e.expense_date), 'dd MMM yyyy')}</TableCell>
+                      <TableCell>{format(parseISO(e.expense_date.slice(0, 10)), 'dd MMM yyyy')}</TableCell>
                       <TableCell>
                         <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor[e.status]}`}>{e.status}</span>
                       </TableCell>
